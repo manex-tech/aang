@@ -52,7 +52,7 @@ function Test-AangInput {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'asn', 'email', 'onion')]
+        [ValidateSet('domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'asn', 'email', 'onion', 'username', 'instagram', 'ig')]
         [string]$Type,
 
         [Parameter(Mandatory)]
@@ -62,12 +62,31 @@ function Test-AangInput {
 
     $Type = $Type.ToLowerInvariant()
     if ($Type -eq 'phonenumber') { $Type = 'phone' }
+    if ($Type -eq 'ig') { $Type = 'instagram' }
     $value = $Value.Trim()
     $result = [ordered]@{ type = $Type; valid = $true; normalized = $null }
 
     try {
         switch ($Type) {
             'domain' { $result.normalized = ConvertTo-AangDomain $value }
+            'username' {
+                $handle = $value -replace '\A@', ''
+                if ($handle.Length -gt 39 -or $handle -cnotmatch '\A[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\z') {
+                    throw [FormatException]::new('Enter one GitHub username.')
+                }
+                $result.normalized = $handle.ToLowerInvariant()
+                $result.platform = 'GitHub'
+                $result.profileUrl = "https://github.com/$($result.normalized)"
+            }
+            'instagram' {
+                $handle = $value -replace '\A@', ''
+                if ($handle.Length -gt 30 -or $handle -cnotmatch '\A[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*\z') {
+                    throw [FormatException]::new('Enter one Instagram handle.')
+                }
+                $result.normalized = $handle.ToLowerInvariant()
+                $result.platform = 'Instagram'
+                $result.profileUrl = "https://www.instagram.com/$($result.normalized)/"
+            }
             'onion' {
                 $address = $value.ToLowerInvariant()
                 if ($address.EndsWith('.')) { $address = $address.Substring(0, $address.Length - 1) }
@@ -153,7 +172,7 @@ function Invoke-AangLookup {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('domain', 'vin', 'ip', 'asn')]
+        [ValidateSet('domain', 'vin', 'ip', 'asn', 'geoip', 'username', 'footprint', 'email')]
         [string]$Type,
 
         [Parameter(Mandatory)]
@@ -167,26 +186,30 @@ function Invoke-AangLookup {
     if ($Type -ne 'domain' -and $PSBoundParameters.ContainsKey('RecordType')) {
         throw 'RecordType is for domain lookups.'
     }
-    $check = Test-AangInput -Type $Type -Value $Value
+    $inputType = switch ($Type) {
+        'footprint' { 'domain' }
+        'geoip' { 'ip' }
+        default { $Type }
+    }
+    $check = Test-AangInput -Type $inputType -Value $Value
     if (-not $check.valid) { return $check }
 
     if ($Type -in 'ip', 'asn') { return Get-AangRoutingInfo -InputCheck $check }
+    if ($Type -eq 'geoip') { return Get-AangIpCountry -Address $check.normalized }
+    if ($Type -eq 'username') { return Get-AangPublicProfile -Username $check.normalized }
 
-    if ($Type -eq 'domain') {
-        if ($check.normalized.EndsWith('.onion')) {
+    if ($Type -in 'domain', 'footprint', 'email') {
+        $domain = ($check.normalized -split '@')[-1]
+        if ($domain.EndsWith('.onion')) {
             throw 'Use check onion for .onion hostnames. They cannot be queried through Windows DNS.'
         }
-        $answers = @(DnsClient\Resolve-DnsName -Name "$($check.normalized)." -Type $RecordType -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop |
-            Where-Object Section -EQ 'Answer' |
-            Select-Object Name, @{n = 'type'; e = { [string]$_.Type } }, TTL, IPAddress, NameHost, NameExchange, Preference,
-                Strings, PrimaryServer, NameAdministrator, SerialNumber, TimeToZoneRefresh, TimeToZoneFailureRetry,
-                TimeToExpiration, DefaultTTL)
+        if ($Type -in 'footprint', 'email') { return Get-AangDnsFootprint -Domain $domain -Type $Type.ToLowerInvariant() }
         return [pscustomobject]@{
             type = 'domain'
-            normalized = $check.normalized
+            normalized = $domain
             source = 'Windows DNS Client'
             recordType = $RecordType.ToUpperInvariant()
-            records = $answers
+            records = @(Get-AangDnsAnswer -Name $domain -Type $RecordType)
         }
     }
 
@@ -212,16 +235,132 @@ function Invoke-AangLookup {
     }
 }
 
-function Get-AangRoutingInfo {
-    param([pscustomobject]$InputCheck)
+function Get-AangDnsAnswer {
+    param([string]$Name, [string]$Type)
 
-    $endpoint = if ($InputCheck.type -eq 'ip') { 'network-info' } else { 'as-overview' }
-    $resource = [Uri]::EscapeDataString($InputCheck.normalized)
-    $uri = "https://stat.ripe.net/data/$endpoint/data.json?resource=$resource"
+    DnsClient\Resolve-DnsName -Name "$Name." -Type $Type -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop |
+        Where-Object Section -EQ 'Answer' |
+        Select-Object Name, @{n = 'type'; e = { [string]$_.Type } }, TTL, IPAddress, NameHost, NameExchange, Preference,
+            Strings, PrimaryServer, NameAdministrator, SerialNumber, TimeToZoneRefresh, TimeToZoneFailureRetry,
+            TimeToExpiration, DefaultTTL
+}
+
+function Get-AangDnsQuery {
+    param([string]$Name, [string]$Type)
+
+    $query = [ordered]@{ name = $Name; recordType = $Type; status = 'noRecords'; records = @() }
+    try {
+        $query.records = @(Get-AangDnsAnswer -Name $Name -Type $Type)
+        if ($query.records.Count) { $query.status = 'answered' }
+    }
+    catch {
+        switch (($_.FullyQualifiedErrorId -split ',')[0]) {
+            'DNS_ERROR_RCODE_NAME_ERROR' { $query.status = 'nameNotFound' }
+            'DNS_INFO_NO_RECORDS' { }
+            default {
+                $query.status = 'error'
+                $query.error = $_.Exception.Message
+            }
+        }
+    }
+    [pscustomobject]$query
+}
+
+function Get-AangDnsFootprint {
+    param([string]$Domain, [string]$Type)
+
+    $recordTypes = if ($Type -eq 'email') { @('MX', 'TXT') } else { @('A', 'AAAA', 'NS', 'MX', 'TXT') }
+    $queries = @(foreach ($recordType in $recordTypes) { Get-AangDnsQuery -Name $Domain -Type $recordType })
+    $result = [ordered]@{ type = $Type; domain = $Domain; source = 'Windows DNS Client' }
+    if ($Type -eq 'email') {
+        $dmarc = Get-AangDnsQuery -Name "_dmarc.$Domain" -Type TXT
+        $result.spf = @(foreach ($record in $queries[1].records) {
+            $text = $record.Strings -join ''
+            if ($text -match '\Av=spf1(?:\s|\z)') { $text }
+        })
+        $result.dmarc = @(foreach ($record in $dmarc.records) {
+            $text = $record.Strings -join ''
+            if ($text -match '\Av=DMARC1(?:\s*;|\s*\z)') { $text }
+        })
+        $queries += $dmarc
+    }
+    if (-not ($queries | Where-Object status -NE 'error')) {
+        throw "The DNS resolver failed every query for $Domain. $($queries[0].error)"
+    }
+    $result.queries = $queries
+    [pscustomobject]$result
+}
+
+function Get-AangPublicProfile {
+    param([string]$Username)
+
+    $request = @{
+        Uri = "https://api.github.com/users/$Username"
+        Headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' }
+        UserAgent = 'Aang-CLI'
+        TimeoutSec = 15
+        MaximumRedirection = 0
+        SkipHttpErrorCheck = $true
+        StatusCodeVariable = 'statusCode'
+        ErrorAction = 'Stop'
+    }
+    $profile = Invoke-RestMethod @request
+    if ($statusCode -eq 404) {
+        return [pscustomobject]@{ type = 'username'; source = 'GitHub'; username = $Username; found = $false }
+    }
+    if ($statusCode -ne 200 -or -not $profile.login) {
+        throw "GitHub did not return a public profile (HTTP $statusCode)."
+    }
+    [pscustomobject]@{
+        type = 'username'
+        source = 'GitHub'
+        username = $profile.login
+        found = $true
+        profileUrl = $profile.html_url
+        accountType = $profile.type
+        publicRepositories = $profile.public_repos
+        createdAt = $profile.created_at
+    }
+}
+
+function Get-AangIpCountry {
+    param([string]$Address)
+
+    $data = Get-AangRipeData -Endpoint 'maxmind-geo-lite' -Resource $Address
+    if (-not $data.PSObject.Properties['located_resources']) {
+        throw 'RIPEstat did not return the expected geolocation fields.'
+    }
+    $countries = @(foreach ($resource in $data.located_resources) {
+        foreach ($location in $resource.locations) {
+            if ($location.country -cmatch '\A[A-Z]{2}\z') { $location.country }
+        }
+    })
+    [pscustomobject]@{
+        type = 'geoip'
+        normalized = $Address
+        source = 'RIPEstat / MaxMind GeoLite'
+        countries = @($countries | Sort-Object -Unique)
+        dataTime = $data.result_time
+    }
+}
+
+function Get-AangRipeData {
+    param([string]$Endpoint, [string]$Resource)
+
+    $encoded = [Uri]::EscapeDataString($Resource)
+    $uri = "https://stat.ripe.net/data/$Endpoint/data.json?resource=$encoded"
     $response = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop
     if ($response.status -ne 'ok' -or $null -eq $response.data) {
         throw 'RIPEstat returned an unexpected response.'
     }
+    $response.data
+}
+
+function Get-AangRoutingInfo {
+    param([pscustomobject]$InputCheck)
+
+    $endpoint = if ($InputCheck.type -eq 'ip') { 'network-info' } else { 'as-overview' }
+    $data = Get-AangRipeData -Endpoint $endpoint -Resource $InputCheck.normalized
 
     $result = [ordered]@{
         type = $InputCheck.type
@@ -229,19 +368,19 @@ function Get-AangRoutingInfo {
         source = 'RIPEstat'
     }
     if ($InputCheck.type -eq 'ip') {
-        if ($null -eq $response.data.PSObject.Properties['prefix'] -or
-            $null -eq $response.data.PSObject.Properties['asns']) {
+        if ($null -eq $data.PSObject.Properties['prefix'] -or
+            $null -eq $data.PSObject.Properties['asns']) {
             throw 'RIPEstat did not return the expected network fields.'
         }
-        $result.prefix = $response.data.prefix
-        $result.announcingAsns = @(foreach ($asn in $response.data.asns) { "AS$asn" })
+        $result.prefix = $data.prefix
+        $result.announcingAsns = @(foreach ($asn in $data.asns) { "AS$asn" })
     }
     else {
-        if ($null -eq $response.data.PSObject.Properties['announced']) {
+        if ($null -eq $data.PSObject.Properties['announced']) {
             throw 'RIPEstat did not return the expected ASN fields.'
         }
-        $result.holder = $response.data.holder
-        $result.announced = $response.data.announced
+        $result.holder = $data.holder
+        $result.announced = $data.announced
     }
     [pscustomobject]$result
 }

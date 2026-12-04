@@ -16,8 +16,9 @@ if ($Help -or -not $Action) {
 Aang | OSINT CLI for PowerShell 7.2+
 
   .\aang.ps1 check <domain|phone|vin|imei|ip|asn|email|onion> <value>
+  .\aang.ps1 check <username|instagram|ig> <handle>
   .\aang.ps1 lookup domain <name> [-RecordType <A|AAAA|CNAME|MX|NS|TXT|SOA>]
-  .\aang.ps1 lookup <vin|ip|asn> <value>
+  .\aang.ps1 lookup <vin|ip|asn|geoip|username|footprint|email> <value>
   .\aang.ps1 check <file|signature> <path>
   .\aang.ps1 check hash <path> [-ExpectedHash <sha256>]
   .\aang.ps1 scan local
@@ -90,7 +91,8 @@ try {
             foreach ($item in $items) {
                 if ($item -isnot [System.Collections.IDictionary] -or $item.Count -ne 2 -or
                     $item.type -isnot [string] -or $item.value -isnot [string] -or
-                    $item.type -notin 'domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'asn', 'email', 'onion') {
+                    $item.type -notin 'domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'asn',
+                        'email', 'onion', 'username', 'instagram', 'ig') {
                     throw 'Each batch entry needs a supported offline check type and a string value.'
                 }
             }

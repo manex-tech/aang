@@ -17,7 +17,12 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 .\aang.ps1 scan local
 .\aang.ps1 import nmap 'C:\Evidence\inventory.xml'
 .\aang.ps1 lookup domain example.com -RecordType MX
+.\aang.ps1 lookup footprint example.com
+.\aang.ps1 lookup email analyst@example.com
+.\aang.ps1 lookup username octocat
+.\aang.ps1 check ig instagram
 .\aang.ps1 lookup ip 140.78.90.50
+.\aang.ps1 lookup geoip 140.78.90.50
 .\aang.ps1 lookup asn AS3333
 .\aang.ps1 lookup vin 1G4AH59H45G118341 -Compact
 ```
@@ -30,13 +35,19 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 | `imei` | 15-digit format, type allocation code, and Luhn checksum | |
 | `ip` | IPv4 or IPv6 format | Covering network prefix and announcing ASNs from RIPEstat |
 | `asn` | Decimal autonomous system number, optionally prefixed with `AS` | Holder and announcement status from RIPEstat |
-| `email` | Plain email address format | |
+| `email` | Plain email address format | MX, SPF and DMARC records for the address's domain |
+| `footprint` | | A, AAAA, NS, MX and TXT records at the supplied hostname |
+| `username` | GitHub handle format and profile link | Public GitHub account type, creation date and repository count |
+| `ig`, `instagram` | Instagram handle format and profile link | |
+| `geoip` | | Estimated country codes from RIPEstat / MaxMind GeoLite |
 | `onion` | Bare Tor v3 hostname format and version bits | |
 | `file` | Read metadata from one file with ExifTool | |
 | `hash` | Calculate SHA-256 and optionally compare it against `-ExpectedHash` | |
 | `signature` | Read Windows Authenticode status and signer details | |
 
-Identifier checks run locally. A phone or email format check establishes syntax only. The VIN `valid` field describes the format and the separate `usCheckDigitMatches` field describes the U.S. check digit. The onion check covers format and version bits only. Domain lookups send the exact hostname to the configured DNS resolver, VIN lookups send the VIN to NHTSA, and IP and ASN lookups send the requested value to RIPEstat. Routing data reflects RIPE's observations. The `tools` command checks a list of known names on PATH and in the user's `.local/bin`. Its `integrated` field identifies installed executables or cmdlets used directly by Aang.
+Identifier checks run locally. A phone or email format check establishes syntax only. The VIN `valid` field describes the format and the separate `usCheckDigitMatches` field describes the U.S. check digit. The onion check covers format and version bits only. Domain lookups send the exact hostname to the configured DNS resolver, VIN lookups send the VIN to NHTSA, and routing and GeoIP lookups send the requested value to RIPEstat. Routing data reflects RIPE's observations. The `tools` command checks a list of known names on PATH and in the user's `.local/bin`. Its `integrated` field identifies installed executables or cmdlets used directly by Aang.
+
+GitHub lookups call the public REST API for one username at a time. The Instagram check constructs a profile URL without checking account existence. Email lookup uses only the domain and its `_dmarc` DNS name. It provides no mailbox or deliverability information. DNS summaries report the status of each query, including missing records and resolver errors. GeoIP reports database estimates at country level.
 
 ## Nmap scans and reports
 
@@ -92,5 +103,7 @@ Invoke-AangLocalScan
 - [Nmap TCP connect scan](https://nmap.org/book/scan-methods-connect-scan.html)
 - [RIPEstat Network Info](https://stat.ripe.net/docs/data-api/api-endpoints/network-info)
 - [RIPEstat AS Overview](https://stat.ripe.net/docs/data-api/api-endpoints/as-overview)
+- [RIPEstat MaxMind GeoLite](https://stat.ripe.net/docs/data-api/api-endpoints/maxmind-geo-lite)
+- [GitHub public user API](https://docs.github.com/en/rest/users/users#get-a-user)
 - [PowerShell file hashing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash)
 - [Windows Authenticode inspection](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature)
