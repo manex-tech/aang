@@ -1,6 +1,6 @@
 # Aang
 
-Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect identifiers and files, `lookup` to query a named source, and `tools` to see which known OSINT utilities are available on this PC.
+Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect identifiers and files, `lookup` to query a named source, `import` to analyze an existing report, and `tools` to see which known OSINT utilities are available on this PC.
 
 ```powershell
 .\aang.ps1 -Help
@@ -12,7 +12,12 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 .\aang.ps1 check email analyst@example.com
 .\aang.ps1 check onion pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion
 .\aang.ps1 check file 'C:\Evidence\photo.jpg'
+.\aang.ps1 check hash 'C:\Evidence\download.zip'
+.\aang.ps1 check signature 'C:\Evidence\installer.exe'
+.\aang.ps1 import nmap 'C:\Evidence\inventory.xml'
 .\aang.ps1 lookup domain example.com -RecordType MX
+.\aang.ps1 lookup ip 140.78.90.50
+.\aang.ps1 lookup asn AS3333
 .\aang.ps1 lookup vin 1G4AH59H45G118341 -Compact
 ```
 
@@ -22,11 +27,19 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 | `vin` | Modern VIN format, manufacturer identifier, and U.S. check-digit match | Vehicle attributes from NHTSA vPIC. The source includes a status code and message for partial decodes. |
 | `phone`, `phonenumber` | International number format and normalization | |
 | `imei` | 15-digit format, type allocation code, and Luhn checksum | |
-| `ip`, `email` | IPv4 or IPv6 format, or a plain email address | |
+| `ip` | IPv4 or IPv6 format | Covering network prefix and announcing ASNs from RIPEstat |
+| `asn` | Decimal autonomous system number, optionally prefixed with `AS` | Holder and announcement status from RIPEstat |
+| `email` | Plain email address format | |
 | `onion` | Bare Tor v3 hostname format and version bits | |
 | `file` | Read metadata from one file with ExifTool | |
+| `hash` | Calculate SHA-256 and optionally compare it against `-ExpectedHash` | |
+| `signature` | Read Windows Authenticode status and signer details | |
 
-Identifier checks run locally. A phone or email format check establishes syntax only. The VIN `valid` field describes the format and the separate `usCheckDigitMatches` field describes the U.S. check digit. The onion check covers format and version bits only. Domain lookups send the exact hostname to the configured DNS resolver, and a VIN lookup sends the VIN to NHTSA. The `tools` command checks a list of known names on PATH and in the user's `.local/bin`. Its `integrated` field identifies installed executables or cmdlets used by Aang.
+Identifier checks run locally. A phone or email format check establishes syntax only. The VIN `valid` field describes the format and the separate `usCheckDigitMatches` field describes the U.S. check digit. The onion check covers format and version bits only. Domain lookups send the exact hostname to the configured DNS resolver, VIN lookups send the VIN to NHTSA, and IP and ASN lookups send the requested value to RIPEstat. Routing data reflects RIPE's observations. The `tools` command checks a list of known names on PATH and in the user's `.local/bin`. Its `integrated` field identifies installed executables or cmdlets used directly by Aang.
+
+## Nmap reports
+
+Pass a saved Nmap XML report to `import nmap` for a JSON summary of the recorded hosts, addresses, port states, services, and grouped port counts. Aang reads the provided report without fetching its DTD or stylesheet. Nmap itself is optional for import. Aang does not start scans.
 
 ## ExifTool setup
 
@@ -48,7 +61,7 @@ Save a JSON array such as the following as `checks.json`.
 .\aang.ps1 batch .\checks.json -Compact
 ```
 
-A batch accepts up to 100 identifier checks and a maximum file size of 256 KiB. Aang returns results in input order. File metadata extraction and online lookups use their individual commands. Output is JSON. Exit code `0` means the operation completed, `1` means at least one input failed validation, and `2` means a usage, tool, or connection error.
+A batch accepts up to 100 identifier checks and a maximum file size of 256 KiB. Aang returns results in input order. File checks, report imports, and online lookups use their individual commands. Output is JSON. Exit code `0` means the operation completed, `1` means an identifier failed validation or an expected hash did not match, and `2` means a usage, tool, or connection error. Signature trust is reported in the returned `status` field.
 
 ## PowerShell API
 
@@ -58,6 +71,9 @@ Test-AangInput -Type imei -Value 490154203237518
 Invoke-AangLookup -Type domain -Value example.com -RecordType MX
 Get-AangTool | Where-Object Detected
 Get-AangFileMetadata -Path 'C:\Evidence\photo.jpg'
+Get-AangFileHash -Path 'C:\Evidence\download.zip'
+Get-AangFileSignature -Path 'C:\Evidence\installer.exe'
+Import-AangNmapReport -Path 'C:\Evidence\inventory.xml'
 ```
 
 ## Source documentation
@@ -68,3 +84,8 @@ Get-AangFileMetadata -Path 'C:\Evidence\photo.jpg'
 - [GSMA IMEI checksum](https://devicecheck.gsma.com/sg18/SG.18_v9.0#page=17)
 - [Tor v3 address encoding](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html)
 - [ExifTool command-line documentation](https://exiftool.org/exiftool_pod.html)
+- [Nmap XML format](https://nmap.org/book/output-formats-xml-output.html)
+- [RIPEstat Network Info](https://stat.ripe.net/docs/data-api/api-endpoints/network-info)
+- [RIPEstat AS Overview](https://stat.ripe.net/docs/data-api/api-endpoints/as-overview)
+- [PowerShell file hashing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash)
+- [Windows Authenticode inspection](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature)

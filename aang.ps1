@@ -5,6 +5,7 @@ param(
     [Parameter(Position = 1)][string]$Type,
     [Parameter(Position = 2)][string]$Value,
     [string]$RecordType,
+    [string]$ExpectedHash,
     [switch]$Compact,
     [Alias('h')][switch]$Help
 )
@@ -14,10 +15,12 @@ if ($Help -or -not $Action) {
     @'
 Aang | OSINT CLI for PowerShell 7.2+
 
-  .\aang.ps1 check <domain|phone|vin|imei|ip|email|onion> <value>
+  .\aang.ps1 check <domain|phone|vin|imei|ip|asn|email|onion> <value>
   .\aang.ps1 lookup domain <name> [-RecordType <A|AAAA|CNAME|MX|NS|TXT|SOA>]
-  .\aang.ps1 lookup vin <vin>
-  .\aang.ps1 check file <path>
+  .\aang.ps1 lookup <vin|ip|asn> <value>
+  .\aang.ps1 check <file|signature> <path>
+  .\aang.ps1 check hash <path> [-ExpectedHash <sha256>]
+  .\aang.ps1 import nmap <report.xml>
   .\aang.ps1 tools
   .\aang.ps1 batch <checks.json>
 
@@ -31,6 +34,9 @@ try {
     if ($PSBoundParameters.ContainsKey('RecordType') -and $Action -ne 'lookup') {
         throw 'RecordType is for domain lookups.'
     }
+    if ($PSBoundParameters.ContainsKey('ExpectedHash') -and ($Action -ne 'check' -or $Type -ne 'hash')) {
+        throw 'ExpectedHash is for check hash.'
+    }
 
     $exitCode = 0
     switch ($Action) {
@@ -40,13 +46,24 @@ try {
         }
         'check' {
             if (-not $Type -or -not $PSBoundParameters.ContainsKey('Value')) { throw 'Usage: aang.ps1 check <type> <value>' }
-            if ($Type -eq 'file') {
-                $result = Get-AangFileMetadata -Path $Value
+            switch ($Type) {
+                'file' { $result = Get-AangFileMetadata -Path $Value }
+                'signature' { $result = Get-AangFileSignature -Path $Value }
+                'hash' {
+                    $options = @{ Path = $Value }
+                    if ($PSBoundParameters.ContainsKey('ExpectedHash')) { $options.ExpectedHash = $ExpectedHash }
+                    $result = Get-AangFileHash @options
+                    if ($result.matches -eq $false) { $exitCode = 1 }
+                }
+                default {
+                    $result = Test-AangInput -Type $Type -Value $Value
+                    if (-not $result.valid) { $exitCode = 1 }
+                }
             }
-            else {
-                $result = Test-AangInput -Type $Type -Value $Value
-                if (-not $result.valid) { $exitCode = 1 }
-            }
+        }
+        'import' {
+            if ($Type -ne 'nmap' -or -not $Value) { throw 'Usage: aang.ps1 import nmap <report.xml>' }
+            $result = Import-AangNmapReport -Path $Value
         }
         'lookup' {
             if (-not $Type -or -not $PSBoundParameters.ContainsKey('Value')) { throw 'Usage: aang.ps1 lookup <type> <value>' }
@@ -68,7 +85,7 @@ try {
             foreach ($item in $items) {
                 if ($item -isnot [System.Collections.IDictionary] -or $item.Count -ne 2 -or
                     $item.type -isnot [string] -or $item.value -isnot [string] -or
-                    $item.type -notin 'domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'email', 'onion') {
+                    $item.type -notin 'domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'asn', 'email', 'onion') {
                     throw 'Each batch entry needs a supported offline check type and a string value.'
                 }
             }

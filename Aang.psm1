@@ -52,7 +52,7 @@ function Test-AangInput {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'email', 'onion')]
+        [ValidateSet('domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'asn', 'email', 'onion')]
         [string]$Type,
 
         [Parameter(Mandatory)]
@@ -117,6 +117,14 @@ function Test-AangInput {
                 $result.normalized = $address.ToString()
                 $result.family = if ($address.AddressFamily -eq 'InterNetwork') { 'IPv4' } else { 'IPv6' }
             }
+            'asn' {
+                $number = [uint32]0
+                if ($value -notmatch '\A(?:AS)?([0-9]{1,10})\z' -or
+                    -not [uint32]::TryParse($Matches[1], [ref]$number)) {
+                    throw [FormatException]::new('Enter a 32-bit ASN in decimal, optionally prefixed with AS.')
+                }
+                $result.normalized = "AS$number"
+            }
             'email' {
                 $parts = $value.Split('@')
                 $atom = '[A-Za-z0-9!#$%&''*+/=?^_`{|}~-]+'
@@ -145,7 +153,7 @@ function Invoke-AangLookup {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('domain', 'vin')]
+        [ValidateSet('domain', 'vin', 'ip', 'asn')]
         [string]$Type,
 
         [Parameter(Mandatory)]
@@ -156,11 +164,13 @@ function Invoke-AangLookup {
         [string]$RecordType = 'A'
     )
 
-    if ($Type -eq 'vin' -and $PSBoundParameters.ContainsKey('RecordType')) {
+    if ($Type -ne 'domain' -and $PSBoundParameters.ContainsKey('RecordType')) {
         throw 'RecordType is for domain lookups.'
     }
     $check = Test-AangInput -Type $Type -Value $Value
     if (-not $check.valid) { return $check }
+
+    if ($Type -in 'ip', 'asn') { return Get-AangRoutingInfo -InputCheck $check }
 
     if ($Type -eq 'domain') {
         if ($check.normalized.EndsWith('.onion')) {
@@ -202,6 +212,136 @@ function Invoke-AangLookup {
     }
 }
 
+function Get-AangRoutingInfo {
+    param([pscustomobject]$InputCheck)
+
+    $endpoint = if ($InputCheck.type -eq 'ip') { 'network-info' } else { 'as-overview' }
+    $resource = [Uri]::EscapeDataString($InputCheck.normalized)
+    $uri = "https://stat.ripe.net/data/$endpoint/data.json?resource=$resource"
+    $response = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop
+    if ($response.status -ne 'ok' -or $null -eq $response.data) {
+        throw 'RIPEstat returned an unexpected response.'
+    }
+
+    $result = [ordered]@{
+        type = $InputCheck.type
+        normalized = $InputCheck.normalized
+        source = 'RIPEstat'
+    }
+    if ($InputCheck.type -eq 'ip') {
+        if ($null -eq $response.data.PSObject.Properties['prefix'] -or
+            $null -eq $response.data.PSObject.Properties['asns']) {
+            throw 'RIPEstat did not return the expected network fields.'
+        }
+        $result.prefix = $response.data.prefix
+        $result.announcingAsns = @(foreach ($asn in $response.data.asns) { "AS$asn" })
+    }
+    else {
+        if ($null -eq $response.data.PSObject.Properties['announced']) {
+            throw 'RIPEstat did not return the expected ASN fields.'
+        }
+        $result.holder = $response.data.holder
+        $result.announced = $response.data.announced
+    }
+    [pscustomobject]$result
+}
+
+function Get-AangFile {
+    param([string]$Path)
+
+    $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($file -isnot [IO.FileInfo]) { throw 'Specify a single file.' }
+    $file
+}
+
+function Get-AangFileHash {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedHash
+    )
+
+    $file = Get-AangFile -Path $Path
+    $value = Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop
+    $result = [ordered]@{ type = 'hash'; path = $file.FullName; algorithm = $value.Algorithm; hash = $value.Hash }
+    if ($PSBoundParameters.ContainsKey('ExpectedHash')) {
+        $result.matches = $value.Hash -eq $ExpectedHash
+    }
+    [pscustomobject]$result
+}
+
+function Get-AangFileSignature {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $file = Get-AangFile -Path $Path
+    $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $file.FullName -ErrorAction Stop
+    [pscustomobject]@{
+        type = 'signature'
+        path = $file.FullName
+        status = [string]$signature.Status
+        message = $signature.StatusMessage
+        signer = $signature.SignerCertificate.Subject
+        thumbprint = $signature.SignerCertificate.Thumbprint
+    }
+}
+
+function Import-AangNmapReport {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $file = Get-AangFile -Path $Path
+    $settings = [Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Ignore
+    $settings.XmlResolver = $null
+    $settings.MaxCharactersInDocument = 16MB
+    try {
+        $stream = $file.OpenRead()
+        $reader = [Xml.XmlReader]::Create($stream, $settings)
+        $document = [Xml.XmlDocument]::new()
+        $document.XmlResolver = $null
+        $document.Load($reader)
+    }
+    finally {
+        if ($reader) { $reader.Dispose() }
+        if ($stream) { $stream.Dispose() }
+    }
+    $root = $document.DocumentElement
+    if ($root.Name -cne 'nmaprun' -or $root.GetAttribute('scanner') -cne 'nmap') {
+        throw 'Expected an Nmap XML report.'
+    }
+
+    $hosts = @(foreach ($node in $root.SelectNodes('host')) {
+        [pscustomobject]@{
+            state = $node.SelectSingleNode('status/@state').Value
+            addresses = @(foreach ($address in $node.SelectNodes('address')) {
+                [pscustomobject]@{ type = $address.GetAttribute('addrtype'); value = $address.GetAttribute('addr') }
+            })
+            hostnames = @(foreach ($name in $node.SelectNodes('hostnames/hostname')) {
+                $name.GetAttribute('name')
+            })
+            ports = @(foreach ($port in $node.SelectNodes('ports/port')) {
+                [pscustomobject]@{
+                    protocol = $port.GetAttribute('protocol')
+                    port = $port.GetAttribute('portid')
+                    state = $port.SelectSingleNode('state/@state').Value
+                    service = $port.SelectSingleNode('service/@name').Value
+                }
+            })
+            groupedPortStates = @(foreach ($group in $node.SelectNodes('ports/extraports')) {
+                [pscustomobject]@{ state = $group.GetAttribute('state'); count = $group.GetAttribute('count') }
+            })
+        }
+    })
+    [pscustomobject]@{
+        type = 'nmap'
+        path = $file.FullName
+        version = $root.GetAttribute('version')
+        hostCount = $hosts.Count
+        hosts = $hosts
+    }
+}
+
 function Find-AangExifTool {
     $bundledPath = Join-Path $PSScriptRoot '.tools/exiftool/exiftool.exe'
     if (Test-Path -LiteralPath $bundledPath -PathType Leaf) { return $bundledPath }
@@ -216,8 +356,7 @@ function Get-AangFileMetadata {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
 
-    $file = Get-Item -LiteralPath $Path -ErrorAction Stop
-    if ($file -isnot [IO.FileInfo]) { throw 'Specify a single file.' }
+    $file = Get-AangFile -Path $Path
 
     $exifTool = Find-AangExifTool
     if (-not $exifTool) {
@@ -265,7 +404,7 @@ function Get-AangTool {
     param()
 
     $knownTools = @(
-        'Resolve-DnsName', 'nslookup', 'dig', 'whois', 'exiftool', 'nmap', 'amass', 'subfinder',
+        'Resolve-DnsName', 'Get-FileHash', 'Get-AuthenticodeSignature', 'nslookup', 'dig', 'whois', 'exiftool', 'nmap', 'amass', 'subfinder',
         'httpx', 'nuclei', 'dnsx', 'assetfinder', 'waybackurls', 'gau', 'sherlock', 'maigret',
         'holehe', 'h8mail', 'theHarvester', 'recon-ng', 'spiderfoot', 'sfcli', 'phoneinfoga',
         'imei-check', 'vininfo', 'nhtsa-vin', 'shodan', 'harvest-report', 'harvestview', 'instaloader'
@@ -289,10 +428,11 @@ function Get-AangTool {
             name = $name
             detected = [bool]$location
             location = $location
-            integrated = ($name -eq 'Resolve-DnsName' -and [bool]$command) -or
+            integrated = ($name -in 'Resolve-DnsName', 'Get-FileHash', 'Get-AuthenticodeSignature' -and [bool]$command) -or
                 ($name -eq 'exiftool' -and [bool]$exifTool)
         }
     }
 }
 
-Export-ModuleMember -Function Test-AangInput, Invoke-AangLookup, Get-AangTool, Get-AangFileMetadata
+Export-ModuleMember -Function Test-AangInput, Invoke-AangLookup, Get-AangTool, Get-AangFileMetadata,
+    Get-AangFileHash, Get-AangFileSignature, Import-AangNmapReport
