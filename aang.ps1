@@ -6,6 +6,7 @@ param(
     [Parameter(Position = 2)][string]$Value,
     [string]$RecordType,
     [string]$ExpectedHash,
+    [string]$OutputDirectory,
     [switch]$Compact,
     [Alias('h')][switch]$Help
 )
@@ -18,11 +19,12 @@ Aang | OSINT CLI for PowerShell 7.2+
   .\aang.ps1 check <domain|phone|vin|imei|ip|asn|email|onion> <value>
   .\aang.ps1 check <username|instagram|ig> <handle>
   .\aang.ps1 lookup domain <name> [-RecordType <A|AAAA|CNAME|MX|NS|TXT|SOA>]
-  .\aang.ps1 lookup <vin|ip|asn|geoip|username|footprint|email> <value>
+  .\aang.ps1 lookup <vin|ip|asn|geoip|username|footprint|email|rdap> <value>
   .\aang.ps1 check <file|signature> <path>
   .\aang.ps1 check hash <path> [-ExpectedHash <sha256>]
   .\aang.ps1 scan local
   .\aang.ps1 import nmap <report.xml>
+  .\aang.ps1 report export <evidence.json> -OutputDirectory <new-directory>
   .\aang.ps1 tools
   .\aang.ps1 batch <checks.json>
 
@@ -38,6 +40,9 @@ try {
     }
     if ($PSBoundParameters.ContainsKey('ExpectedHash') -and ($Action -ne 'check' -or $Type -ne 'hash')) {
         throw 'ExpectedHash is for check hash.'
+    }
+    if ($PSBoundParameters.ContainsKey('OutputDirectory') -and $Action -ne 'report') {
+        throw 'OutputDirectory is for report export.'
     }
 
     $exitCode = 0
@@ -70,6 +75,12 @@ try {
         'scan' {
             if ($Type -ne 'local' -or $PSBoundParameters.ContainsKey('Value')) { throw 'Usage: aang.ps1 scan local' }
             $result = Invoke-AangLocalScan
+        }
+        'report' {
+            if ($Type -ne 'export' -or -not $Value -or -not $OutputDirectory) {
+                throw 'Usage: aang.ps1 report export <evidence.json> -OutputDirectory <new-directory>'
+            }
+            $result = Export-AangReport -Path $Value -OutputDirectory $OutputDirectory
         }
         'lookup' {
             if (-not $Type -or -not $PSBoundParameters.ContainsKey('Value')) { throw 'Usage: aang.ps1 lookup <type> <value>' }

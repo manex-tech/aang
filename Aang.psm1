@@ -1,3 +1,6 @@
+. (Join-Path $PSScriptRoot 'Rdap.ps1')
+. (Join-Path $PSScriptRoot 'Reports.ps1')
+
 function ConvertTo-AangDomain {
     param([string]$Value)
 
@@ -172,7 +175,7 @@ function Invoke-AangLookup {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('domain', 'vin', 'ip', 'asn', 'geoip', 'username', 'footprint', 'email')]
+        [ValidateSet('domain', 'vin', 'ip', 'asn', 'geoip', 'username', 'footprint', 'email', 'rdap')]
         [string]$Type,
 
         [Parameter(Mandatory)]
@@ -186,6 +189,7 @@ function Invoke-AangLookup {
     if ($Type -ne 'domain' -and $PSBoundParameters.ContainsKey('RecordType')) {
         throw 'RecordType is for domain lookups.'
     }
+    if ($Type -eq 'rdap') { return Get-AangRdapRegistration -Value $Value }
     $inputType = switch ($Type) {
         'footprint' { 'domain' }
         'geoip' { 'ip' }
@@ -641,4 +645,4 @@ function Get-AangTool {
 }
 
 Export-ModuleMember -Function Test-AangInput, Invoke-AangLookup, Get-AangTool, Get-AangFileMetadata,
-    Get-AangFileHash, Get-AangFileSignature, Import-AangNmapReport, Invoke-AangLocalScan
+    Get-AangFileHash, Get-AangFileSignature, Import-AangNmapReport, Invoke-AangLocalScan, Export-AangReport

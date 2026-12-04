@@ -1,6 +1,6 @@
 # Aang
 
-Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect identifiers and files, `lookup` to query a named source, `scan local` to inspect loopback ports, `import` to analyze an existing report, and `tools` to see which known OSINT utilities are available on this PC.
+Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect identifiers and files, `lookup` to query a named source, `scan local` to inspect loopback ports, `import` to analyze an existing scan report, `report export` to package evidence, and `tools` to see which known OSINT utilities are available on this PC.
 
 ```powershell
 .\aang.ps1 -Help
@@ -23,6 +23,8 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 .\aang.ps1 check ig instagram
 .\aang.ps1 lookup ip 140.78.90.50
 .\aang.ps1 lookup geoip 140.78.90.50
+.\aang.ps1 lookup rdap example.com
+.\aang.ps1 lookup rdap 8.8.8.8
 .\aang.ps1 lookup asn AS3333
 .\aang.ps1 lookup vin 1G4AH59H45G118341 -Compact
 ```
@@ -40,6 +42,7 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 | `username` | GitHub handle format and profile link | Public GitHub account type, creation date and repository count |
 | `ig`, `instagram` | Instagram handle format and profile link | |
 | `geoip` | | Estimated country codes from RIPEstat / MaxMind GeoLite |
+| `rdap` | | Domain or IP registration records from the HTTPS service listed by IANA |
 | `onion` | Bare Tor v3 hostname format and version bits | |
 | `file` | Read metadata from one file with ExifTool | |
 | `hash` | Calculate SHA-256 and optionally compare it against `-ExpectedHash` | |
@@ -48,6 +51,17 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 Identifier checks run locally. A phone or email format check establishes syntax only. The VIN `valid` field describes the format and the separate `usCheckDigitMatches` field describes the U.S. check digit. The onion check covers format and version bits only. Domain lookups send the exact hostname to the configured DNS resolver, VIN lookups send the VIN to NHTSA, and routing and GeoIP lookups send the requested value to RIPEstat. Routing data reflects RIPE's observations. The `tools` command checks a list of known names on PATH and in the user's `.local/bin`. Its `integrated` field identifies installed executables or cmdlets used directly by Aang.
 
 GitHub lookups call the public REST API for one username at a time. The Instagram check constructs a profile URL without checking account existence. Email lookup uses only the domain and its `_dmarc` DNS name. It provides no mailbox or deliverability information. DNS summaries report the status of each query, including missing records and resolver errors. GeoIP reports database estimates at country level.
+
+RDAP lookups use IANA's domain, IPv4, or IPv6 bootstrap registry to find the service for a single name or address. Supply a registered domain such as `example.com` for domain registration data. Aang displays fields that the registry supplies, including registrar, status, and dates for domains and the allocated address range for IPs. A missing service or registration is reported with `found: false` and a status.
+
+## Evidence reports
+
+```powershell
+.\aang.ps1 lookup rdap example.com | Set-Content -LiteralPath .\domain.json -Encoding utf8
+.\aang.ps1 report export .\domain.json -OutputDirectory .\domain-evidence
+```
+
+Export accepts a JSON object or a nonempty array of objects up to 16 MiB. The output directory must be new and its parent must exist. Aang writes `report.md` with the UTC export time, result summary, and SHA-256. It saves the input bytes unchanged as `evidence.json`. Use `check hash` on the saved JSON to verify it against the printed checksum.
 
 ## Nmap scans and reports
 
@@ -89,6 +103,7 @@ Get-AangFileHash -Path 'C:\Evidence\download.zip'
 Get-AangFileSignature -Path 'C:\Evidence\installer.exe'
 Import-AangNmapReport -Path 'C:\Evidence\inventory.xml'
 Invoke-AangLocalScan
+Export-AangReport -Path .\domain.json -OutputDirectory .\domain-evidence
 ```
 
 ## Source documentation
@@ -105,5 +120,8 @@ Invoke-AangLocalScan
 - [RIPEstat AS Overview](https://stat.ripe.net/docs/data-api/api-endpoints/as-overview)
 - [RIPEstat MaxMind GeoLite](https://stat.ripe.net/docs/data-api/api-endpoints/maxmind-geo-lite)
 - [GitHub public user API](https://docs.github.com/en/rest/users/users#get-a-user)
+- [IANA authoritative RDAP service discovery](https://www.rfc-editor.org/rfc/rfc9224.html)
+- [RDAP query format](https://www.rfc-editor.org/rfc/rfc9082.html)
+- [RDAP response format](https://www.rfc-editor.org/rfc/rfc9083.html)
 - [PowerShell file hashing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash)
 - [Windows Authenticode inspection](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature)
