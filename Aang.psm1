@@ -1,0 +1,298 @@
+function ConvertTo-AangDomain {
+    param([string]$Value)
+
+    try {
+        $domain = [Globalization.IdnMapping]::new().GetAscii($Value).ToLowerInvariant()
+    }
+    catch [ArgumentException] {
+        throw [FormatException]::new('Enter a valid fully qualified domain name.')
+    }
+    if ($domain.EndsWith('.')) {
+        $domain = $domain.Substring(0, $domain.Length - 1)
+    }
+    $label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    if ($domain.Length -gt 253 -or $domain -notmatch "\A(?:$label\.)+$label\z" -or
+        $domain.Split('.')[-1] -match '\A[0-9]+\z') {
+        throw [FormatException]::new('Enter a valid fully qualified domain name.')
+    }
+    $domain
+}
+
+function Get-AangVinChecksum {
+    param([string]$Vin)
+
+    # 49 CFR 565.15(c), tables III and IV.
+    $characters = '0123456789ABCDEFGHJKLMNPRSTUVWXYZ'
+    $values =     '012345678912345678123457923456789'
+    $weights = @(8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
+    $sum = 0
+    for ($index = 0; $index -lt $Vin.Length; $index++) {
+        $valueIndex = $characters.IndexOf($Vin[$index])
+        $sum += ([int]$values[$valueIndex] - [int][char]'0') * $weights[$index]
+    }
+    [string]'0123456789X'[$sum % 11]
+}
+
+function Test-AangImeiChecksum {
+    param([string]$Imei)
+
+    $sum = 0
+    for ($index = 0; $index -lt $Imei.Length; $index++) {
+        $digit = [int]$Imei[$index] - [int][char]'0'
+        if ($index % 2 -eq 1) {
+            $digit *= 2
+            if ($digit -gt 9) { $digit -= 9 }
+        }
+        $sum += $digit
+    }
+    $sum % 10 -eq 0
+}
+
+function Test-AangInput {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('domain', 'phone', 'phonenumber', 'vin', 'imei', 'ip', 'email', 'onion')]
+        [string]$Type,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Value
+    )
+
+    $Type = $Type.ToLowerInvariant()
+    if ($Type -eq 'phonenumber') { $Type = 'phone' }
+    $value = $Value.Trim()
+    $result = [ordered]@{ type = $Type; valid = $true; normalized = $null }
+
+    try {
+        switch ($Type) {
+            'domain' { $result.normalized = ConvertTo-AangDomain $value }
+            'onion' {
+                $address = $value.ToLowerInvariant()
+                if ($address.EndsWith('.')) { $address = $address.Substring(0, $address.Length - 1) }
+                # The final eight base32 bits encode version 3.
+                if ($address -cnotmatch '\A[a-z2-7]{54}[aiqy]d\.onion\z') {
+                    throw [FormatException]::new('Enter a bare Tor v3 .onion hostname.')
+                }
+                $result.normalized = $address
+                $result.version = 3
+                $result.check = 'format'
+            }
+            'phone' {
+                $number = $value -replace '[ ().-]', ''
+                if ($number -notmatch '\A\+[1-9][0-9]{1,14}\z') {
+                    throw [FormatException]::new('Use an international number starting with +, followed by the country code and number.')
+                }
+                $result.normalized = $number
+            }
+            'vin' {
+                if ($value -cnotmatch '\A[A-HJ-NPR-Za-hj-npr-z0-9]{17}\z') {
+                    throw [FormatException]::new('A VIN needs 17 ASCII letters or digits, excluding I, O and Q.')
+                }
+                $vin = $value.ToUpperInvariant()
+                $checkDigit = Get-AangVinChecksum $vin
+                $result.normalized = $vin
+                $result.wmi = $vin.Substring(0, 3)
+                $result.usCheckDigit = $checkDigit
+                $result.usCheckDigitMatches = [string]$vin[8] -ceq $checkDigit
+            }
+            'imei' {
+                if ($value -notmatch '\A[0-9]{15}\z') {
+                    throw [FormatException]::new('An IMEI needs exactly 15 ASCII digits.')
+                }
+                $result.normalized = $value
+                $result.tac = $value.Substring(0, 8)
+                $result.checksumMatches = Test-AangImeiChecksum $value
+                $result.valid = $result.checksumMatches
+                if (-not $result.valid) { $result.error = 'The IMEI checksum does not match.' }
+            }
+            'ip' {
+                $address = $null
+                if ($value -notmatch '\A[0-9a-f:.]+\z' -or
+                    -not [Net.IPAddress]::TryParse($value, [ref]$address) -or
+                    ($address.AddressFamily -eq 'InterNetwork' -and $address.ToString() -ne $value)) {
+                    throw [FormatException]::new('Enter a dotted-decimal IPv4 or an IPv6 address.')
+                }
+                $result.normalized = $address.ToString()
+                $result.family = if ($address.AddressFamily -eq 'InterNetwork') { 'IPv4' } else { 'IPv6' }
+            }
+            'email' {
+                $parts = $value.Split('@')
+                $atom = '[A-Za-z0-9!#$%&''*+/=?^_`{|}~-]+'
+                if ($parts.Count -ne 2 -or $parts[0].Length -gt 64 -or
+                    $parts[0] -cnotmatch "\A$atom(?:\.$atom)*\z") {
+                    throw [FormatException]::new('Enter a plain email address such as name@example.com.')
+                }
+                $domain = ConvertTo-AangDomain $parts[1]
+                $email = "$($parts[0])@$domain"
+                if ($email.Length -gt 254) {
+                    throw [FormatException]::new('The email address exceeds 254 characters.')
+                }
+                $result.normalized = $email
+            }
+        }
+    }
+    catch [FormatException] {
+        $result.valid = $false
+        $result.error = $_.Exception.Message
+    }
+
+    [pscustomobject]$result
+}
+
+function Invoke-AangLookup {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('domain', 'vin')]
+        [string]$Type,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Value,
+
+        [ValidateSet('A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SOA')]
+        [string]$RecordType = 'A'
+    )
+
+    if ($Type -eq 'vin' -and $PSBoundParameters.ContainsKey('RecordType')) {
+        throw 'RecordType is for domain lookups.'
+    }
+    $check = Test-AangInput -Type $Type -Value $Value
+    if (-not $check.valid) { return $check }
+
+    if ($Type -eq 'domain') {
+        if ($check.normalized.EndsWith('.onion')) {
+            throw 'Use check onion for .onion hostnames. They cannot be queried through Windows DNS.'
+        }
+        $answers = @(DnsClient\Resolve-DnsName -Name "$($check.normalized)." -Type $RecordType -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop |
+            Where-Object Section -EQ 'Answer' |
+            Select-Object Name, @{n = 'type'; e = { [string]$_.Type } }, TTL, IPAddress, NameHost, NameExchange, Preference,
+                Strings, PrimaryServer, NameAdministrator, SerialNumber, TimeToZoneRefresh, TimeToZoneFailureRetry,
+                TimeToExpiration, DefaultTTL)
+        return [pscustomobject]@{
+            type = 'domain'
+            normalized = $check.normalized
+            source = 'Windows DNS Client'
+            recordType = $RecordType.ToUpperInvariant()
+            records = $answers
+        }
+    }
+
+    $uri = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/$($check.normalized)?format=json"
+    $response = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop
+    $vehicle = $response.Results | Select-Object -First 1
+    if (-not $vehicle -or -not $vehicle.PSObject.Properties['ErrorCode']) {
+        throw 'NHTSA vPIC returned an unexpected response.'
+    }
+
+    [pscustomobject]@{
+        type = 'vin'
+        normalized = $check.normalized
+        source = 'NHTSA vPIC'
+        usCheckDigitMatches = $check.usCheckDigitMatches
+        make = $vehicle.Make
+        model = $vehicle.Model
+        modelYear = $vehicle.ModelYear
+        vehicleType = $vehicle.VehicleType
+        manufacturer = $vehicle.Manufacturer
+        errorCode = $vehicle.ErrorCode
+        message = $vehicle.ErrorText
+    }
+}
+
+function Find-AangExifTool {
+    $bundledPath = Join-Path $PSScriptRoot '.tools/exiftool/exiftool.exe'
+    if (Test-Path -LiteralPath $bundledPath -PathType Leaf) { return $bundledPath }
+    $command = Get-Command -Name 'exiftool.exe' -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($command) { return $command.Source }
+    $localPath = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local/bin/exiftool.exe'
+    if (Test-Path -LiteralPath $localPath -PathType Leaf) { return $localPath }
+}
+
+function Get-AangFileMetadata {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($file -isnot [IO.FileInfo]) { throw 'Specify a single file.' }
+
+    $exifTool = Find-AangExifTool
+    if (-not $exifTool) {
+        throw 'ExifTool was not found. See the ExifTool setup instructions in README.md.'
+    }
+
+    $settings = [Diagnostics.ProcessStartInfo]::new($exifTool)
+    $settings.UseShellExecute = $false
+    $settings.CreateNoWindow = $true
+    $settings.RedirectStandardInput = $true
+    $settings.RedirectStandardOutput = $true
+    $settings.RedirectStandardError = $true
+    $settings.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $settings.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $settings.StandardErrorEncoding = [Text.Encoding]::UTF8
+    foreach ($argument in @('-config', '', '-json', '-G1', '-n', '-charset', 'filename=UTF8', '-@', '-')) {
+        $settings.ArgumentList.Add($argument)
+    }
+
+    $process = [Diagnostics.Process]::Start($settings)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.WriteLine($file.FullName)
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(20000)) {
+            $process.Kill($true)
+            throw 'ExifTool exceeded its 20-second time limit.'
+        }
+        $errorOutput = $errors.GetAwaiter().GetResult().Trim()
+        if ($process.ExitCode -ne 0) {
+            throw "ExifTool exited with code $($process.ExitCode). $errorOutput"
+        }
+        $tags = ConvertFrom-Json -InputObject $output.GetAwaiter().GetResult() -AsHashtable -NoEnumerate -ErrorAction Stop
+        if ($tags.Count -ne 1) { throw 'ExifTool did not return metadata for exactly one file.' }
+        [pscustomobject]@{ type = 'file'; source = 'ExifTool'; metadata = $tags[0] }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+function Get-AangTool {
+    [CmdletBinding()]
+    param()
+
+    $knownTools = @(
+        'Resolve-DnsName', 'nslookup', 'dig', 'whois', 'exiftool', 'nmap', 'amass', 'subfinder',
+        'httpx', 'nuclei', 'dnsx', 'assetfinder', 'waybackurls', 'gau', 'sherlock', 'maigret',
+        'holehe', 'h8mail', 'theHarvester', 'recon-ng', 'spiderfoot', 'sfcli', 'phoneinfoga',
+        'imei-check', 'vininfo', 'nhtsa-vin', 'shodan', 'harvest-report', 'harvestview', 'instaloader'
+    )
+    $localBin = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local/bin'
+    $exifTool = Find-AangExifTool
+    foreach ($name in $knownTools) {
+        $command = Get-Command -Name $name -CommandType Application, Cmdlet -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        $location = if ($name -eq 'exiftool' -and $exifTool) { $exifTool } else { $command.Source }
+        if (-not $location) {
+            $location = foreach ($extension in '', '.exe', '.cmd', '.bat', '.ps1') {
+                $candidate = Join-Path $localBin "$name$extension"
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    $candidate
+                    break
+                }
+            }
+        }
+        [pscustomobject]@{
+            name = $name
+            detected = [bool]$location
+            location = $location
+            integrated = ($name -eq 'Resolve-DnsName' -and [bool]$command) -or
+                ($name -eq 'exiftool' -and [bool]$exifTool)
+        }
+    }
+}
+
+Export-ModuleMember -Function Test-AangInput, Invoke-AangLookup, Get-AangTool, Get-AangFileMetadata
