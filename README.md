@@ -1,6 +1,6 @@
 # Aang
 
-Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect identifiers and files, `lookup` to query a named source, `import` to analyze an existing report, and `tools` to see which known OSINT utilities are available on this PC.
+Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect identifiers and files, `lookup` to query a named source, `scan local` to inspect loopback ports, `import` to analyze an existing report, and `tools` to see which known OSINT utilities are available on this PC.
 
 ```powershell
 .\aang.ps1 -Help
@@ -14,6 +14,7 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 .\aang.ps1 check file 'C:\Evidence\photo.jpg'
 .\aang.ps1 check hash 'C:\Evidence\download.zip'
 .\aang.ps1 check signature 'C:\Evidence\installer.exe'
+.\aang.ps1 scan local
 .\aang.ps1 import nmap 'C:\Evidence\inventory.xml'
 .\aang.ps1 lookup domain example.com -RecordType MX
 .\aang.ps1 lookup ip 140.78.90.50
@@ -37,9 +38,11 @@ Aang is a Windows OSINT CLI for PowerShell 7.2 or later. Use `check` to inspect 
 
 Identifier checks run locally. A phone or email format check establishes syntax only. The VIN `valid` field describes the format and the separate `usCheckDigitMatches` field describes the U.S. check digit. The onion check covers format and version bits only. Domain lookups send the exact hostname to the configured DNS resolver, VIN lookups send the VIN to NHTSA, and IP and ASN lookups send the requested value to RIPEstat. Routing data reflects RIPE's observations. The `tools` command checks a list of known names on PATH and in the user's `.local/bin`. Its `integrated` field identifies installed executables or cmdlets used directly by Aang.
 
-## Nmap reports
+## Nmap scans and reports
 
-Pass a saved Nmap XML report to `import nmap` for a JSON summary of the recorded hosts, addresses, port states, services, and grouped port counts. Aang reads the provided report without fetching its DTD or stylesheet. Nmap itself is optional for import. Aang does not start scans.
+`scan local` launches the installed Nmap executable for a TCP connect scan of 13 common ports on IPv4 loopback (`127.0.0.1`). The JSON includes port states and Nmap's port-based service labels. Those labels come from Nmap's service table. Have `nmap.exe` on PATH to use this command. The address and ports are fixed.
+
+Pass a saved Nmap XML report to `import nmap` for a JSON summary of the recorded hosts, addresses, port states, services, and grouped port counts. Aang reads the provided report without fetching its DTD or stylesheet. Nmap itself is optional for import.
 
 ## ExifTool setup
 
@@ -74,6 +77,7 @@ Get-AangFileMetadata -Path 'C:\Evidence\photo.jpg'
 Get-AangFileHash -Path 'C:\Evidence\download.zip'
 Get-AangFileSignature -Path 'C:\Evidence\installer.exe'
 Import-AangNmapReport -Path 'C:\Evidence\inventory.xml'
+Invoke-AangLocalScan
 ```
 
 ## Source documentation
@@ -85,6 +89,7 @@ Import-AangNmapReport -Path 'C:\Evidence\inventory.xml'
 - [Tor v3 address encoding](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html)
 - [ExifTool command-line documentation](https://exiftool.org/exiftool_pod.html)
 - [Nmap XML format](https://nmap.org/book/output-formats-xml-output.html)
+- [Nmap TCP connect scan](https://nmap.org/book/scan-methods-connect-scan.html)
 - [RIPEstat Network Info](https://stat.ripe.net/docs/data-api/api-endpoints/network-info)
 - [RIPEstat AS Overview](https://stat.ripe.net/docs/data-api/api-endpoints/as-overview)
 - [PowerShell file hashing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash)

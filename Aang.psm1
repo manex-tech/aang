@@ -286,25 +286,21 @@ function Get-AangFileSignature {
     }
 }
 
-function Import-AangNmapReport {
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path)
+function Read-AangNmapReport {
+    param([IO.Stream]$Stream)
 
-    $file = Get-AangFile -Path $Path
     $settings = [Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [Xml.DtdProcessing]::Ignore
     $settings.XmlResolver = $null
     $settings.MaxCharactersInDocument = 16MB
+    $reader = [Xml.XmlReader]::Create($Stream, $settings)
     try {
-        $stream = $file.OpenRead()
-        $reader = [Xml.XmlReader]::Create($stream, $settings)
         $document = [Xml.XmlDocument]::new()
         $document.XmlResolver = $null
         $document.Load($reader)
     }
     finally {
-        if ($reader) { $reader.Dispose() }
-        if ($stream) { $stream.Dispose() }
+        $reader.Dispose()
     }
     $root = $document.DocumentElement
     if ($root.Name -cne 'nmaprun' -or $root.GetAttribute('scanner') -cne 'nmap') {
@@ -335,11 +331,82 @@ function Import-AangNmapReport {
     })
     [pscustomobject]@{
         type = 'nmap'
-        path = $file.FullName
         version = $root.GetAttribute('version')
         hostCount = $hosts.Count
         hosts = $hosts
     }
+}
+
+function Import-AangNmapReport {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $file = Get-AangFile -Path $Path
+    $stream = $file.OpenRead()
+    try {
+        $report = Read-AangNmapReport -Stream $stream
+        $report | Add-Member -NotePropertyName path -NotePropertyValue $file.FullName -PassThru
+    }
+    finally {
+        $stream.Dispose()
+    }
+}
+
+function Invoke-AangLocalScan {
+    [CmdletBinding(PositionalBinding = $false)]
+    param()
+
+    $nmap = Get-Command -Name 'nmap.exe' -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $nmap) { throw 'Nmap was not found on PATH.' }
+
+    $target = '127.0.0.1'
+    $ports = @(22, 80, 135, 139, 443, 445, 3306, 3389, 5432, 5985, 5986, 8080, 8443)
+    $settings = [Diagnostics.ProcessStartInfo]::new($nmap.Source)
+    $settings.UseShellExecute = $false
+    $settings.CreateNoWindow = $true
+    $settings.RedirectStandardOutput = $true
+    $settings.RedirectStandardError = $true
+    $settings.StandardOutputEncoding = [Text.Encoding]::UTF8
+    foreach ($argument in @('-sT', '-n', '-Pn', '--host-timeout', '15s', '-p', ($ports -join ','), '-oX', '-', $target)) {
+        $settings.ArgumentList.Add($argument)
+    }
+
+    $process = [Diagnostics.Process]::Start($settings)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(20000)) {
+            $process.Kill($true)
+            throw 'Nmap exceeded its 20-second time limit.'
+        }
+        if ($process.ExitCode -ne 0) {
+            $errorOutput = $errors.GetAwaiter().GetResult().Trim()
+            throw "Nmap exited with code $($process.ExitCode). $errorOutput"
+        }
+        $xml = $output.GetAwaiter().GetResult()
+    }
+    finally {
+        $process.Dispose()
+    }
+
+    $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($xml))
+    try {
+        $report = Read-AangNmapReport -Stream $stream
+    }
+    finally {
+        $stream.Dispose()
+    }
+    if ($report.hostCount -ne 1 -or $target -notin $report.hosts[0].addresses.value) {
+        throw 'Nmap did not return a report for the loopback target.'
+    }
+    $scanHost = $report.hosts[0]
+    $reportedPortCount = $scanHost.ports.Count
+    foreach ($group in $scanHost.groupedPortStates) { $reportedPortCount += [int]$group.count }
+    if ($reportedPortCount -ne $ports.Count) {
+        throw 'Nmap did not report all requested loopback ports.'
+    }
+    $report | Add-Member -NotePropertyMembers @{ target = $target; scannedPorts = $ports } -PassThru
 }
 
 function Find-AangExifTool {
@@ -428,11 +495,11 @@ function Get-AangTool {
             name = $name
             detected = [bool]$location
             location = $location
-            integrated = ($name -in 'Resolve-DnsName', 'Get-FileHash', 'Get-AuthenticodeSignature' -and [bool]$command) -or
+            integrated = ($name -in 'Resolve-DnsName', 'Get-FileHash', 'Get-AuthenticodeSignature', 'nmap' -and [bool]$command) -or
                 ($name -eq 'exiftool' -and [bool]$exifTool)
         }
     }
 }
 
 Export-ModuleMember -Function Test-AangInput, Invoke-AangLookup, Get-AangTool, Get-AangFileMetadata,
-    Get-AangFileHash, Get-AangFileSignature, Import-AangNmapReport
+    Get-AangFileHash, Get-AangFileSignature, Import-AangNmapReport, Invoke-AangLocalScan

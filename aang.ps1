@@ -20,6 +20,7 @@ Aang | OSINT CLI for PowerShell 7.2+
   .\aang.ps1 lookup <vin|ip|asn> <value>
   .\aang.ps1 check <file|signature> <path>
   .\aang.ps1 check hash <path> [-ExpectedHash <sha256>]
+  .\aang.ps1 scan local
   .\aang.ps1 import nmap <report.xml>
   .\aang.ps1 tools
   .\aang.ps1 batch <checks.json>
@@ -64,6 +65,10 @@ try {
         'import' {
             if ($Type -ne 'nmap' -or -not $Value) { throw 'Usage: aang.ps1 import nmap <report.xml>' }
             $result = Import-AangNmapReport -Path $Value
+        }
+        'scan' {
+            if ($Type -ne 'local' -or $PSBoundParameters.ContainsKey('Value')) { throw 'Usage: aang.ps1 scan local' }
+            $result = Invoke-AangLocalScan
         }
         'lookup' {
             if (-not $Type -or -not $PSBoundParameters.ContainsKey('Value')) { throw 'Usage: aang.ps1 lookup <type> <value>' }
